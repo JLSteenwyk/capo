@@ -158,13 +158,15 @@ class Capacity:
             fresh = 0 <= age <= FRESH_SECONDS and 'observed_at' in row and row.get('probe_error') != 'login_required'
             current = [w for w in row.get('windows', []) if w['reset_at'] > now]
             blocked = [w['reset_at'] for w in current if w['used_percent'] >= 100]
-            if row.get('cooldown_until', 0) > now:
-                blocked.append(row['cooldown_until'])
+            cooldown = row.get('cooldown_until', 0)
+            if cooldown > now:
+                blocked.append(cooldown)
             remaining = min((max(0, 100-w['used_percent']) for w in current), default=None) if fresh else None
             result[provider] = dict(
                 state='exhausted' if blocked else ('available' if remaining is not None else 'unknown'),
                 remaining_percent=0 if blocked else remaining,
                 retry_at=max(blocked) if blocked else None,
+                confirmed_retry_at=cooldown if cooldown > now else None,
                 observed_at=row.get('observed_at'), source=row.get('source', 'no_quota_interface'),
                 fresh=fresh, windows=current if fresh else [], probe_error=row.get('probe_error'),
                 next_check_at=row.get('checked_at', 0)+(AUTH_BACKOFF_SECONDS if row.get('probe_error') == 'login_required' else PROBE_SECONDS),
@@ -179,7 +181,17 @@ class Capacity:
         snapshot = self.snapshot(allowed, refresh=refresh)
         eligible = [p for p in allowed if snapshot[p]['state'] != 'exhausted']
         if not eligible:
-            raise RateLimited(min(snapshot[p]['retry_at'] for p in allowed))
+            # Codex's quota endpoint can report 100% while the selected model
+            # still accepts work. For a single eligible Codex route, let the CLI
+            # decide and honor any cooldown from a real rejected call.
+            row = snapshot[preferred]
+            pinned_codex = preferred == 'codex' and len(allowed) == 1
+            if pinned_codex and row['confirmed_retry_at'] is None:
+                return 'codex', dict(preferred=preferred, selected='codex',
+                                     reason='quota_advisory', checked_at=self.clock(), capacity=snapshot)
+            retry_at = (row['confirmed_retry_at'] if pinned_codex
+                        else min(snapshot[p]['retry_at'] for p in allowed))
+            raise RateLimited(retry_at)
         # Preserve task-fit preference unless it is exhausted/low, or another
         # measured worker has substantially more headroom. Unknown is neutral.
         def score(p):

@@ -27,15 +27,34 @@ class CapacityTests(unittest.TestCase):
         self.now = 100
         self.capacity = Capacity(self.root, clock=lambda: self.now, probes={})
 
-    def test_two_windows_use_tightest_limit_and_last_blocking_reset(self):
+    def test_codex_quota_is_advisory_for_a_pinned_call_and_keeps_reported_reset(self):
         self.capacity.observe('codex', [window(100, 150), window(100, 900, 'secondary')], 'codex_app_server')
         self.assertEqual(self.capacity.snapshot()['codex']['retry_at'], 900)
         self.now = 200
+        self.assertEqual(self.capacity.choose('codex', ['codex'])[1]['reason'], 'quota_advisory')
+        self.capacity.limited('codex', 500)
         with self.assertRaises(RateLimited) as error:
             self.capacity.choose('codex', ['codex'])
-        self.assertEqual(error.exception.reset_at, 900)
+        self.assertEqual(error.exception.reset_at, 500)
         self.now = 901
         self.assertEqual(self.capacity.snapshot()['codex']['state'], 'unknown')
+
+    def test_single_codex_route_tries_while_quota_is_full_then_honors_cli_rejection(self):
+        self.capacity.observe('codex', [window(100)], 'codex_app_server')
+        provider = Providers(config={}, capacity=self.capacity)
+        schema = object_schema({'answer': TEXT})
+        with patch.object(provider, '_call', side_effect=[{'answer':'ok'}, RateLimited(300)]) as invoke:
+            for name in ('accepted', 'rejected', 'cooldown'):
+                with self.subTest(name=name):
+                    wrapper = RecoveringProvider(provider, {'prefer_primary':True}, clock=lambda:self.now)
+                    args = ('codex', 'Synthetic', schema, self.root, self.root/name)
+                    if name == 'accepted':
+                        self.assertEqual(wrapper.call(*args), {'answer':'ok'})
+                    else:
+                        with self.assertRaises(RetryLater) as error:
+                            wrapper.call(*args)
+                        self.assertEqual(error.exception.retry_at, 300)
+            self.assertEqual(invoke.call_count, 2)
 
     def test_stale_positive_is_unknown_but_exhaustion_survives_until_reset(self):
         self.capacity.observe('codex', [window(20, 1000)], 'codex_app_server')

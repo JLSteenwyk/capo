@@ -57,9 +57,12 @@ already permit overages; Capo does not modify those settings.
   receipts likewise retain their selected provider. Tool writes keep their
   existing receipts and authorization rules.
 
-Positive observations become unknown after five minutes. A known exhausted window
-continues blocking until its reset, even if the measurement is old. At reset it
-becomes unknown until refreshed; Capo never assumes a fresh full balance. A failed
+Positive observations become unknown after five minutes. A reported exhausted window
+continues to inform routing until reset. If Codex is the only eligible route being
+considered, the CLI can still attempt the request. Its quota endpoint can report a
+full window while the selected model accepts work. An actual rejection still sets a
+shared cooldown, and the request's ordinary call and time limits still apply.
+At reset the observation becomes unknown until refreshed. A failed
 probe preserves recent evidence and returns a fixed, redacted diagnostic. It does
 not turn an integration failure into a claim of unlimited capacity.
 
