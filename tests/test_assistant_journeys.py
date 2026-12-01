@@ -91,6 +91,35 @@ class AssistantJourneyTests(unittest.TestCase):
         self.assertIn('<https://example.invalid/recipe|example.invalid>',delivered)
         self.assertNotIn('\\n',delivered);self.assertNotIn('</invoke>',delivered)
 
+    def test_typed_followup_can_create_event_when_original_image_is_unavailable(self):
+        from capo.slack_images import ImageError
+
+        original=self.body('Please put this on my calendar.',[{'id':'F123','mimetype':'image/png'}])
+        original['event_id']='original'
+        self.store.enqueue_slack('original',original)
+        self.store.finish_slack('original')
+        body=self.body('Seminar on November 4, 2030, at 1:30 PM Eastern for one hour in Room B.')
+        body['event'].update(ts='2.000',thread_ts='1.000',type='message')
+        plan=dict(PLAN,title='Seminar',location='Room B',all_day=False,
+                  start='2030-11-04T10:30:00-08:00',end='2030-11-04T11:30:00-08:00')
+        provider=Mock()
+        provider.call.side_effect=[
+            tool('calendar.change',plan),
+            finish([dict(requirement='Add the seminar',kind='action',status='complete',
+                         evidence=['0'],next_step='')],'Added the seminar.'),
+        ]
+        with patch('capo.capabilities.Providers',return_value=provider), \
+             patch('capo.slack_images.download',side_effect=ImageError('Image unavailable.')), \
+             patch('capo.calendar_actions.GoogleCalendar',return_value=self.remote):
+            delivered=self.deliver(body)
+        self.assertIn('Added the seminar',delivered)
+        self.assertIn('No image evidence is available',provider.call.call_args_list[0].args[1])
+        self.assertIn('Please put this on my calendar',provider.call.call_args_list[0].args[1])
+        saved=list(self.remote.state()['events'].values())
+        self.assertEqual(len(saved),1)
+        self.assertEqual(saved[0]['location'],'Room B')
+        self.assertEqual(saved[0]['start']['dateTime'],plan['start'])
+
     def test_lost_slack_acknowledgement_survives_service_restart_without_duplicate(self):
         body=self.body('Give me a short answer.')
         self.assertTrue(ingest(self.store.home,self.config,body))

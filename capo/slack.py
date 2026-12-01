@@ -392,7 +392,7 @@ class SlackService:
             return str(exc)
         from .slack_images import context as image_context, ImageError
         try:
-            text = image_context(self, event_id, body, text)
+            text = image_context(self, event_id, body, text, allow_text_followup=True)
         except ImageError as exc:
             return str(exc)
         thread = event.get("thread_ts", event["ts"])
